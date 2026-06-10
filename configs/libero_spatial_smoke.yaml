@@ -1,0 +1,30 @@
+runtime:
+  tpu: v6e
+  policy_device: tpu
+  simulator_device: cpu
+  mujoco_gl: osmesa
+  server_host: 127.0.0.1
+  server_port: 8000
+  server_ready_timeout_seconds: 900
+  openpi_dir: external/openpi
+  openpi_data_home: .cache/openpi
+
+policy:
+  framework: jax
+  name: pi05_libero
+  checkpoint: gs://openpi-assets/checkpoints/pi05_libero
+  openpi_config: pi05_libero
+  action_chunk: true
+  replan_steps: 5
+
+libero:
+  task_suite_name: libero_spatial
+  num_trials_per_task: 1
+  seed: 7
+  video_out_path: outputs/smoke_libero_spatial/videos
+
+outputs:
+  run_dir: outputs/smoke_libero_spatial
+  save_videos: true
+  save_logs: true
+  save_summary_json: true
