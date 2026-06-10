@@ -1,4 +1,4 @@
-"""Launch OpenPI policy server and LIBERO client from a YAML config."""
+"""Launch a policy server and LIBERO client from a YAML config."""
 
 from __future__ import annotations
 
@@ -16,6 +16,20 @@ from typing import Dict, List, Optional
 from .config import dump_yaml, load_eval_config
 from .log_utils import ensure_run_dir
 from .paths import REPO_ROOT, repo_path
+
+
+def render_template(value: str, config, run_dir: Path) -> str:
+    return value.format(
+        repo_root=REPO_ROOT,
+        run_dir=run_dir,
+        suite=config.libero.task_suite_name,
+        num_trials_per_task=config.libero.num_trials_per_task,
+        host=config.runtime.server_host,
+        port=config.runtime.server_port,
+        policy_name=config.policy.name,
+        checkpoint=config.policy.checkpoint,
+        openpi_config=config.policy.openpi_config or "",
+    )
 
 
 def wait_for_tcp(
@@ -53,12 +67,24 @@ def build_env(config_path: Path, run_dir: Path, config) -> Dict[str, str]:
             "PORT": str(config.runtime.server_port),
             "MUJOCO_GL": config.runtime.mujoco_gl,
             "POLICY_NAME": config.policy.name,
-            "POLICY_CONFIG": config.policy.openpi_config,
+            "POLICY_BACKEND": config.policy.backend,
+            "POLICY_CONFIG": config.policy.openpi_config or "",
             "POLICY_DIR": config.policy.checkpoint,
+            "POLICY_CLIENT_ADAPTER": config.policy.client_adapter,
+            "POLICY_REPLAN_STEPS": str(config.policy.replan_steps),
             "VIDEO_OUT_PATH": str(run_dir / "videos"),
-            "PI05_EVAL_CONFIG": str(config_path),
+            "LIBERO_RESIZE_SIZE": str(config.libero.resize_size),
+            "LIBERO_NUM_STEPS_WAIT": str(config.libero.num_steps_wait),
+            "LIBERO_SEED": str(config.libero.seed),
+            "LIBERO_EVAL_CONFIG": str(config_path),
         }
     )
+    if config.policy.server_command:
+        env["POLICY_SERVER_CMD"] = render_template(config.policy.server_command, config, run_dir)
+    if config.policy_server_cwd_path is not None:
+        env["POLICY_SERVER_CWD"] = str(config.policy_server_cwd_path)
+    for key, value in config.policy.server_env.items():
+        env[key] = render_template(str(value), config, run_dir)
     return env
 
 
@@ -86,21 +112,38 @@ def run(config_path: Path, keep_server: bool = False, attach_server_output: bool
 
     dump_yaml(config.as_dict(), run_dir / "config.resolved.yaml")
 
-    server_cmd = [str(repo_path("scripts", "run_policy_server_tpu.sh"))]
-    client_cmd = [
-        str(repo_path("scripts", "run_libero_client_cpu.sh")),
-        config.libero.task_suite_name,
-        str(config.libero.num_trials_per_task),
-        config.runtime.server_host,
-        str(config.runtime.server_port),
-    ]
+    server_cmd = [str(repo_path("scripts", "run_policy_server.sh"))]
+    if config.libero.client_command:
+        client_cmd = ["bash", "-lc", render_template(config.libero.client_command, config, run_dir)]
+    else:
+        client_cmd = [
+            str(repo_path("scripts", "run_libero_client_cpu.sh")),
+            config.libero.task_suite_name,
+            str(config.libero.num_trials_per_task),
+            config.runtime.server_host,
+            str(config.runtime.server_port),
+            "--args.replan-steps",
+            str(config.policy.replan_steps),
+            "--args.resize-size",
+            str(config.libero.resize_size),
+            "--args.num-steps-wait",
+            str(config.libero.num_steps_wait),
+            "--args.seed",
+            str(config.libero.seed),
+        ]
 
     print(f"Run dir: {run_dir}")
-    print(f"Starting policy server: {' '.join(server_cmd)}")
     server_stdout = None if attach_server_output else subprocess.DEVNULL
-    server = subprocess.Popen(server_cmd, cwd=REPO_ROOT, env=env, stdout=server_stdout, stderr=subprocess.STDOUT)
-    client_exit_code: int | None = None
-    server_exit_code: int | None = None
+    server: Optional[subprocess.Popen] = None
+    client_exit_code: Optional[int] = None
+    server_exit_code: Optional[int] = None
+    start_server = config.policy.backend not in {"external", "none"}
+
+    if start_server:
+        print(f"Starting policy server: {' '.join(server_cmd)}")
+        server = subprocess.Popen(server_cmd, cwd=REPO_ROOT, env=env, stdout=server_stdout, stderr=subprocess.STDOUT)
+    else:
+        print(f"Using external policy server at {config.runtime.server_host}:{config.runtime.server_port}")
 
     try:
         wait_for_tcp(
@@ -116,7 +159,9 @@ def run(config_path: Path, keep_server: bool = False, attach_server_output: bool
         client_exit_code = client.returncode
         return client_exit_code
     finally:
-        if keep_server:
+        if server is None:
+            server_exit_code = None
+        elif keep_server:
             server_exit_code = server.poll()
         else:
             terminate_process(server)
@@ -127,6 +172,7 @@ def run(config_path: Path, keep_server: bool = False, attach_server_output: bool
             {
                 "suite": config.libero.task_suite_name,
                 "policy": config.policy.name,
+                "policy_backend": config.policy.backend,
                 "checkpoint": config.policy.checkpoint,
                 "num_trials_per_task": config.libero.num_trials_per_task,
                 "mujoco_gl": config.runtime.mujoco_gl,

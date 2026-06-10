@@ -9,13 +9,18 @@ NUM_TRIALS="${NUM_TRIALS:-1}"
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8000}"
 POLICY_NAME="${POLICY_NAME:-pi05_libero}"
+POLICY_BACKEND="${POLICY_BACKEND:-openpi_checkpoint}"
 RUN_DIR="${RUN_DIR:-$REPO_ROOT/outputs/$(date -u +%Y%m%d-%H%M%S)_${SUITE}_${POLICY_NAME}}"
 SERVER_READY_TIMEOUT_SECONDS="${SERVER_READY_TIMEOUT_SECONDS:-900}"
 SUMMARY_JSON="$RUN_DIR/summary.json"
 UV_CACHE_DIR="${UV_CACHE_DIR:-$REPO_ROOT/.cache/uv}"
+START_POLICY_SERVER="${START_POLICY_SERVER:-1}"
+if [[ "$POLICY_BACKEND" == "external" || "$POLICY_BACKEND" == "none" ]]; then
+  START_POLICY_SERVER=0
+fi
 
 mkdir -p "$RUN_DIR"
-export RUN_DIR HOST PORT POLICY_NAME UV_CACHE_DIR
+export RUN_DIR HOST PORT POLICY_NAME POLICY_BACKEND UV_CACHE_DIR
 
 cleanup() {
   if [[ -n "${SERVER_PID:-}" ]] && kill -0 "$SERVER_PID" >/dev/null 2>&1; then
@@ -26,15 +31,20 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Run dir: $RUN_DIR"
-echo "Starting policy server..."
-"$REPO_ROOT/scripts/run_policy_server_tpu.sh" &
-SERVER_PID="$!"
+if [[ "$START_POLICY_SERVER" == "1" ]]; then
+  echo "Starting policy server..."
+  "$REPO_ROOT/scripts/run_policy_server.sh" &
+  SERVER_PID="$!"
+else
+  echo "Using external policy server at $HOST:$PORT"
+  SERVER_PID=""
+fi
 
 echo "Waiting for policy server at $HOST:$PORT ..."
 READY=0
 DEADLINE=$((SECONDS + SERVER_READY_TIMEOUT_SECONDS))
 while (( SECONDS < DEADLINE )); do
-  if ! kill -0 "$SERVER_PID" >/dev/null 2>&1; then
+  if [[ -n "$SERVER_PID" ]] && ! kill -0 "$SERVER_PID" >/dev/null 2>&1; then
     SERVER_EXIT_CODE=0
     wait "$SERVER_PID" || SERVER_EXIT_CODE="$?"
     echo "Policy server exited before becoming ready with code $SERVER_EXIT_CODE." >&2
@@ -91,10 +101,16 @@ print(rate, episodes, num_successes)
 PY
 )
 
+SERVER_PID_JSON="null"
+if [[ -n "$SERVER_PID" ]]; then
+  SERVER_PID_JSON="$SERVER_PID"
+fi
+
 cat > "$SUMMARY_JSON" <<EOF
 {
   "suite": "$SUITE",
   "policy": "$POLICY_NAME",
+  "policy_backend": "$POLICY_BACKEND",
   "checkpoint": "${POLICY_DIR:-gs://openpi-assets/checkpoints/pi05_libero}",
   "num_trials_per_task": $NUM_TRIALS,
   "num_episodes": $TOTAL_EPISODES,
@@ -102,7 +118,7 @@ cat > "$SUMMARY_JSON" <<EOF
   "success_rate": $SUCCESS_RATE,
   "mujoco_gl": "${MUJOCO_GL:-osmesa}",
   "tpu_type": "v6e",
-  "server_pid": $SERVER_PID,
+  "server_pid": $SERVER_PID_JSON,
   "client_exit_code": $CLIENT_EXIT_CODE,
   "run_dir": "$RUN_DIR",
   "server_log": "$RUN_DIR/server.log",

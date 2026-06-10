@@ -1,3 +1,3 @@
-"""Wrapper utilities for OpenPI pi05 LIBERO evaluation on TPUv6e."""
+"""Wrapper utilities for LIBERO policy evaluation."""
 
 __version__ = "0.1.0"

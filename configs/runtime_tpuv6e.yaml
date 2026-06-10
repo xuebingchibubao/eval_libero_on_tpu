@@ -10,10 +10,12 @@ runtime:
   openpi_data_home: .cache/openpi
 
 policy:
+  backend: openpi_checkpoint
   framework: jax
   name: pi05_libero
   checkpoint: gs://openpi-assets/checkpoints/pi05_libero
   openpi_config: pi05_libero
+  client_adapter: openpi_libero
   action_chunk: true
   replan_steps: 5
 

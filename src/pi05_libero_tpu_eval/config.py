@@ -1,4 +1,4 @@
-"""Configuration loading for pi05 LIBERO TPU eval runs."""
+"""Configuration loading for LIBERO policy eval runs."""
 
 from __future__ import annotations
 
@@ -17,6 +17,15 @@ SUPPORTED_SUITES = {
     "libero_90",
 }
 
+SUPPORTED_POLICY_BACKENDS = {
+    "openpi",
+    "openpi_checkpoint",
+    "command",
+    "custom_command",
+    "external",
+    "none",
+}
+
 
 @dataclass
 class RuntimeConfig:
@@ -33,10 +42,15 @@ class RuntimeConfig:
 
 @dataclass
 class PolicyConfig:
+    backend: str = "openpi_checkpoint"
     framework: str = "jax"
     name: str = "pi05_libero"
     checkpoint: str = "gs://openpi-assets/checkpoints/pi05_libero"
-    openpi_config: str = "pi05_libero"
+    openpi_config: Optional[str] = "pi05_libero"
+    server_command: Optional[str] = None
+    server_cwd: Optional[str] = None
+    server_env: Dict[str, str] = field(default_factory=dict)
+    client_adapter: str = "openpi_libero"
     action_chunk: bool = True
     replan_steps: int = 5
 
@@ -46,7 +60,10 @@ class LiberoConfig:
     task_suite_name: str = "libero_spatial"
     num_trials_per_task: int = 1
     seed: int = 7
+    resize_size: int = 224
+    num_steps_wait: int = 10
     video_out_path: str = "outputs/smoke_libero_spatial/videos"
+    client_command: Optional[str] = None
 
 
 @dataclass
@@ -66,12 +83,20 @@ class EvalConfig:
     outputs: OutputsConfig = field(default_factory=OutputsConfig)
 
     def validate(self) -> None:
-        if self.runtime.policy_device != "tpu":
-            raise ValueError("runtime.policy_device must be 'tpu' for this project phase.")
         if self.runtime.simulator_device != "cpu":
-            raise ValueError("runtime.simulator_device must be 'cpu' for this project phase.")
-        if self.policy.framework != "jax":
-            raise ValueError("policy.framework must be 'jax' for this project phase.")
+            raise ValueError("runtime.simulator_device must be 'cpu'. LIBERO/MuJoCo simulation is CPU-hosted.")
+        if self.policy.backend not in SUPPORTED_POLICY_BACKENDS:
+            raise ValueError(
+                f"Unsupported policy backend {self.policy.backend!r}. "
+                f"Expected one of {sorted(SUPPORTED_POLICY_BACKENDS)}."
+            )
+        if self.policy.backend in {"openpi", "openpi_checkpoint"}:
+            if not self.policy.openpi_config:
+                raise ValueError("policy.openpi_config is required for OpenPI checkpoint backends.")
+            if not self.policy.checkpoint:
+                raise ValueError("policy.checkpoint is required for OpenPI checkpoint backends.")
+        if self.policy.backend in {"command", "custom_command"} and not self.policy.server_command:
+            raise ValueError("policy.server_command is required for command policy backends.")
         if self.libero.task_suite_name not in SUPPORTED_SUITES:
             raise ValueError(
                 f"Unsupported LIBERO suite {self.libero.task_suite_name!r}. "
@@ -81,6 +106,10 @@ class EvalConfig:
             raise ValueError("libero.num_trials_per_task must be >= 1.")
         if self.policy.replan_steps < 1:
             raise ValueError("policy.replan_steps must be >= 1.")
+        if self.libero.resize_size < 1:
+            raise ValueError("libero.resize_size must be >= 1.")
+        if self.libero.num_steps_wait < 0:
+            raise ValueError("libero.num_steps_wait must be >= 0.")
 
     def as_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -92,6 +121,12 @@ class EvalConfig:
     @property
     def openpi_data_home_path(self) -> Path:
         return expand_path(self.runtime.openpi_data_home, REPO_ROOT)
+
+    @property
+    def policy_server_cwd_path(self) -> Optional[Path]:
+        if not self.policy.server_cwd:
+            return None
+        return expand_path(self.policy.server_cwd, REPO_ROOT)
 
     @property
     def output_root_path(self) -> Path:
